@@ -6,8 +6,10 @@ name: Build PHP micro SAPI
 
 on:
   schedule:
-    # The first day of every month (the desktop builds run at midnight).
-    - cron: "0 3 1 * *"
+    # The first three days of every month (the desktop builds run at
+    # midnight). Days 2 and 3 only build if day 1 did not publish, for example
+    # because GitHub had no macOS runner free.
+    - cron: "0 3 1,2,3 * *"
   workflow_dispatch:
 
 permissions:

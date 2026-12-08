@@ -16,9 +16,10 @@ neither touches the other's.
 
 ## How they run
 
-Both run on the first day of every month (desktop at 00:00 UTC, micro at 03:00 UTC) and by hand from the Actions tab.
-Each one first reads the latest PHP releases from php.net and stops if it has already built them, so a month without
-new PHP versions publishes nothing. Each run also enables its own workflow again, so GitHub does not disable the
+Both run on the first three days of every month (desktop at 00:00 UTC, micro at 03:00 UTC) and by hand from the
+Actions tab. Each one first reads the latest PHP releases from php.net and stops if it has already built them, so a
+month without new PHP versions publishes nothing, and days 2 and 3 only build if day 1 failed (GitHub sometimes has
+no macOS runner free). Each run also enables its own workflow again, so GitHub does not disable the
 schedule after 60 days without commits.
 
 - **Micro SAPI.** Builds every PHP version for macOS arm64 on macOS 15 and runs each binary there, with a script
