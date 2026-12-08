@@ -21,14 +21,16 @@ Each one first reads the latest PHP releases from php.net and stops if it has al
 new PHP versions publishes nothing. Each run also enables its own workflow again, so GitHub does not disable the
 schedule after 60 days without commits.
 
-- **Micro SAPI.** Builds every PHP version and platform, commits the binaries to `bin/` through one pull request that it
-  merges itself (`main` only takes pull requests), and publishes the next `v0.0.x` as the latest release. PHPacker
-  downloads the source of the latest release and takes the zips in `bin/`. If one build fails, nothing is committed or
-  published.
-- **Desktop.** Builds PHP 8.5 and publishes `desktop-php-<version>` with the binary and its SHA-256 (also in the release
-  notes). An app downloads `php-8.5.zip` from the release it pins, checks the SHA-256 and places it at
-  `<binary path>/mac/arm64/php-8.5.zip`. To build the same PHP version again (for example, after changing the
-  extensions), delete its release and tag first; any app pinned to the old checksum will need the new one.
+- **Micro SAPI.** Builds every PHP version and platform and runs each binary, with a script appended as PHPacker does,
+  on the runner that built it, which has the same system and architecture. Then it commits the binaries to `bin/`
+  through one pull request that it merges itself (`main` only takes pull requests) and publishes the next `v0.0.x` as
+  the latest release. PHPacker downloads the source of the latest release and takes the zips in `bin/`. If one build or
+  test fails, nothing is committed or published.
+- **Desktop.** Builds PHP 8.5, runs it on macOS 15 arm64 to check its version and that it has `posix` and `pcntl`, and
+  publishes `desktop-php-<version>` with the binary and its SHA-256 (also in the release notes). An app downloads
+  `php-8.5.zip` from the release it pins, checks the SHA-256 and places it at `<binary path>/mac/arm64/php-8.5.zip`. To
+  build the same PHP version again (for example, after changing the extensions), delete its release and tag first; any
+  app pinned to the old checksum will need the new one.
 
 Desktop releases must never be marked as latest: PHPacker would download them instead of the micro SAPI ones.
 

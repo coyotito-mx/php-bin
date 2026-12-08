@@ -94,6 +94,7 @@ jobs:
             spc_asset: spc-linux-aarch64.tar.gz
 
     env:
+      VERSION: ${{ fromJSON(needs.check.outputs.versions)[matrix.version] }}
       # static-php-cli calls the GitHub API to fetch pre-built libraries;
       # without a token the runners get rate limited.
       GITHUB_TOKEN: ${{ github.token }}
@@ -139,6 +140,23 @@ jobs:
         run: |
           cd ../static-php-cli
           ./bin/spc build --build-micro "$PHP_EXTENSIONS" --debug
+
+      # micro.sfx only runs with a script appended to it, as PHPacker does. This
+      # appends one that prints the PHP version and runs it on this runner,
+      # which has the system and architecture the binary was built for.
+      - name: Test the binary
+        run: |
+          cd ../static-php-cli/buildroot/bin
+          echo '<?php echo PHP_VERSION;' > test.php
+          cat micro.sfx test.php > test-micro
+          chmod +x test-micro
+          BUILT=$(./test-micro)
+          rm test.php test-micro
+          if [ "$BUILT" != "$VERSION" ]; then
+            echo "::error::The binary prints '$BUILT', but php.net lists $VERSION."
+            exit 1
+          fi
+          echo "PHP $BUILT runs on ${{ matrix.build_os }} ${{ matrix.arch }}."
 
       - name: Zip PHP binary, copy metadata
         run: |
