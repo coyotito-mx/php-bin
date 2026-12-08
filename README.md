@@ -8,8 +8,8 @@ neither touches the other's.
 |---|---|---|
 | For | [PHPacker](https://github.com/phpacker/phpacker) (`phpacker.json`: `"repository": "coyotito-mx/php-bin"`) | NativePHP Desktop apps (`NATIVEPHP_PHP_BINARY_PATH`) |
 | Workflow | `build-php-micro.yml` | `build-php-desktop.yml` |
-| PHP | 8.3 and 8.4 | 8.5 |
-| Platforms | macOS arm64, Linux x64 and arm64 | macOS arm64 (macOS 15 or later) |
+| PHP | 8.4 and 8.5 | 8.5 |
+| Platforms | macOS arm64 (macOS 15 or later) | macOS arm64 (macOS 15 or later) |
 | Extensions | [`php-extensions.txt`](php-extensions.txt) | [`desktop/php-extensions.txt`](desktop/php-extensions.txt): NativePHP's defaults plus `posix` and `pcntl` |
 | Output | `bin/<os>/<arch>/php-<version>.zip` (`micro.sfx`) and `bin/versions.json`, committed to `main` | `php-8.5.zip` (the `php` binary) and its `.sha256`, attached to the release |
 | Release | `v0.0.x`, marked as latest | `desktop-php-<version>`, never latest |
@@ -21,8 +21,8 @@ Each one first reads the latest PHP releases from php.net and stops if it has al
 new PHP versions publishes nothing. Each run also enables its own workflow again, so GitHub does not disable the
 schedule after 60 days without commits.
 
-- **Micro SAPI.** Builds every PHP version and platform and runs each binary, with a script appended as PHPacker does,
-  on the runner that built it, which has the same system and architecture. Then it commits the binaries to `bin/`
+- **Micro SAPI.** Builds every PHP version for macOS arm64 on macOS 15 and runs each binary there, with a script
+  appended as PHPacker does. Then it commits the binaries to `bin/`
   through one pull request that it merges itself (`main` only takes pull requests) and publishes the next `v0.0.x` as
   the latest release. PHPacker downloads the source of the latest release and takes the zips in `bin/`. If one build or
   test fails, nothing is committed or published.
