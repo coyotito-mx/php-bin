@@ -19,8 +19,10 @@ permissions:
 concurrency: build-php-micro
 
 env:
-  PHP_MINORS: "8.3 8.4"
-  SPC_VERSION: 2.7.1
+  # The latest PHP minor version and the one before it. PHPacker uses 8.4 unless
+  # phpacker.json says otherwise.
+  PHP_MINORS: "8.4 8.5"
+  SPC_VERSION: 2.8.5
 
 jobs:
   check:
@@ -69,29 +71,17 @@ jobs:
         run: gh workflow enable build-php-micro.yml --repo "$GITHUB_REPOSITORY"
 
   build:
-    name: Build PHP ${{ matrix.version }} for ${{ matrix.build_os }} ${{ matrix.arch }}
+    name: Build PHP ${{ matrix.version }} for macOS arm64
     needs: check
     if: needs.check.outputs.changed == 'true'
-    runs-on: ${{ matrix.os }}
+    # macOS 15, not macos-latest: a binary can require the macOS it is built
+    # on, and macOS 15 is the oldest version it must run on.
+    runs-on: macos-15
 
     strategy:
       fail-fast: false
       matrix:
         version: ${{ fromJSON(needs.check.outputs.minors) }}
-        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm]
-        include:
-          - os: macos-latest
-            build_os: mac
-            arch: arm64
-            spc_asset: spc-macos-aarch64.tar.gz
-          - os: ubuntu-latest
-            build_os: linux
-            arch: x64
-            spc_asset: spc-linux-x86_64.tar.gz
-          - os: ubuntu-24.04-arm
-            build_os: linux
-            arch: arm64
-            spc_asset: spc-linux-aarch64.tar.gz
 
     env:
       VERSION: ${{ fromJSON(needs.check.outputs.versions)[matrix.version] }}
@@ -106,11 +96,10 @@ jobs:
         run: |
           mkdir -p ../static-php-cli/bin
           cd ../static-php-cli/bin
-          curl -fsSL "https://github.com/crazywhalecc/static-php-cli/releases/download/${SPC_VERSION}/${{ matrix.spc_asset }}" | tar -xz
+          curl -fsSL "https://github.com/crazywhalecc/static-php-cli/releases/download/${SPC_VERSION}/spc-macos-aarch64.tar.gz" | tar -xz
           chmod +x spc
 
       - name: Install build dependencies
-        if: matrix.build_os == 'mac'
         run: brew install automake gzip
 
       - name: Setup system PHP
@@ -142,8 +131,8 @@ jobs:
           ./bin/spc build --build-micro "$PHP_EXTENSIONS" --debug
 
       # micro.sfx only runs with a script appended to it, as PHPacker does. This
-      # appends one that prints the PHP version and runs it on this runner,
-      # which has the system and architecture the binary was built for.
+      # appends one that prints the PHP version and runs it here, on macOS 15
+      # arm64, the oldest system the binary supports.
       - name: Test the binary
         run: |
           cd ../static-php-cli/buildroot/bin
@@ -156,19 +145,20 @@ jobs:
             echo "::error::The binary prints '$BUILT', but php.net lists $VERSION."
             exit 1
           fi
-          echo "PHP $BUILT runs on ${{ matrix.build_os }} ${{ matrix.arch }}."
+          echo "PHP $BUILT runs on macOS arm64."
+          otool -l micro.sfx | grep -A 3 LC_BUILD_VERSION
 
       - name: Zip PHP binary, copy metadata
         run: |
-          mkdir -p out/bin/${{ matrix.build_os }}/${{ matrix.arch }} out/license-files out/build-meta
-          (cd ../static-php-cli/buildroot/bin && zip "$GITHUB_WORKSPACE/out/bin/${{ matrix.build_os }}/${{ matrix.arch }}/php-${{ matrix.version }}.zip" micro.sfx)
+          mkdir -p out/bin/mac/arm64 out/license-files out/build-meta
+          (cd ../static-php-cli/buildroot/bin && zip "$GITHUB_WORKSPACE/out/bin/mac/arm64/php-${{ matrix.version }}.zip" micro.sfx)
           cp ../static-php-cli/buildroot/license/* out/license-files/
-          cp ../static-php-cli/buildroot/build-extensions.json out/build-meta/build-extensions-${{ matrix.build_os }}.json
-          cp ../static-php-cli/buildroot/build-libraries.json out/build-meta/build-libraries-${{ matrix.build_os }}.json
+          cp ../static-php-cli/buildroot/build-extensions.json out/build-meta/build-extensions-mac.json
+          cp ../static-php-cli/buildroot/build-libraries.json out/build-meta/build-libraries-mac.json
 
       - uses: actions/upload-artifact@v4
         with:
-          name: micro-${{ matrix.version }}-${{ matrix.build_os }}-${{ matrix.arch }}
+          name: micro-${{ matrix.version }}
           path: out/
           if-no-files-found: error
 
@@ -233,5 +223,5 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$MERGE_SHA" \
             --title "$TAG" \
-            --notes "Micro SAPI builds for PHPacker (macOS arm64, Linux x64 and arm64): $(jq -r 'to_entries | map("PHP " + .value) | join(", ")' <<< "$VERSIONS")." \
+            --notes "Micro SAPI builds for PHPacker (macOS arm64, macOS 15 or later): $(jq -r 'to_entries | map("PHP " + .value) | join(", ")' <<< "$VERSIONS")." \
             --latest
