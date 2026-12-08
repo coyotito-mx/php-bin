@@ -1,43 +1,36 @@
-# PHPacker binaries
+# PHP binaries
 
-This is a fork of [NativePHP php-bin](https://github.com/NativePHP/php-bin) targeting the [micro SAPI](https://github.com/easysoft/phpmicro)
+A fork of [NativePHP php-bin](https://github.com/NativePHP/php-bin) that builds static PHP binaries with
+[`static-php-cli`](https://static-php.dev) for two tools. Each one has its own workflow and its own releases, and
+neither touches the other's.
 
-## Installation
+| | Micro SAPI | Desktop (CLI SAPI) |
+|---|---|---|
+| For | [PHPacker](https://github.com/phpacker/phpacker) (`phpacker.json`: `"repository": "coyotito-mx/php-bin"`) | NativePHP Desktop apps (`NATIVEPHP_PHP_BINARY_PATH`) |
+| Workflow | `build-php-micro.yml` | `build-php-desktop.yml` |
+| PHP | 8.3 and 8.4 | 8.5 |
+| Platforms | macOS arm64, Linux x64 and arm64 | macOS arm64 (macOS 15 or later) |
+| Extensions | [`php-extensions.txt`](php-extensions.txt) | [`desktop/php-extensions.txt`](desktop/php-extensions.txt): NativePHP's defaults plus `posix` and `pcntl` |
+| Output | `bin/<os>/<arch>/php-<version>.zip` (`micro.sfx`) and `bin/versions.json`, committed to `main` | `php-8.5.zip` (the `php` binary) and its `.sha256`, attached to the release |
+| Release | `v0.0.x`, marked as latest | `desktop-php-<version>`, never latest |
 
-You can install the package via Composer:
+## How they run
 
-```shell
-composer require phpacker/php-bin
-```
+Both run on the first day of every month (desktop at 00:00 UTC, micro at 03:00 UTC) and by hand from the Actions tab.
+Each one first reads the latest PHP releases from php.net and stops if it has already built them, so a month without
+new PHP versions publishes nothing. Each run also enables its own workflow again, so GitHub does not disable the
+schedule after 60 days without commits.
 
-## Building
+- **Micro SAPI.** Builds every PHP version and platform, commits the binaries to `bin/` through one pull request that it
+  merges itself (`main` only takes pull requests), and publishes the next `v0.0.x` as the latest release. PHPacker
+  downloads the source of the latest release and takes the zips in `bin/`. If one build fails, nothing is committed or
+  published.
+- **Desktop.** Builds PHP 8.5 and publishes `desktop-php-<version>` with the binary and its SHA-256 (also in the release
+  notes). An app downloads `php-8.5.zip` from the release it pins, checks the SHA-256 and places it at
+  `<binary path>/mac/arm64/php-8.5.zip`. To build the same PHP version again (for example, after changing the
+  extensions), delete its release and tag first; any app pinned to the old checksum will need the new one.
 
-PHPacker uses [`static-php-cli`](https://static-php.dev) to build minimal, statically-linked, self-contained PHP
-executables for each platform. This fork specifically outputs binaries targeting the micro SAPI.
-
-They are automatically built weekly to get the latest versions of PHP near enough as soon as they become available.
-
-[Check here](https://github.com/phpacker/php-bin/blob/main/php-extensions.txt) for the definitive list of
-extensions that are compiled in.
-
-## Desktop binaries
-
-Besides the micro SAPI builds, `build-php-desktop.yml` builds the PHP command line binary (CLI SAPI) that NativePHP
-Desktop apps bundle through `NATIVEPHP_PHP_BINARY_PATH`. It does not touch `bin/` nor the micro SAPI workflow.
-
-- Only macOS on Apple silicon (arm64), macOS 15 or later, and PHP 8.5.
-- The extensions in [`desktop/php-extensions.txt`](desktop/php-extensions.txt): NativePHP's defaults plus `posix` and
-  `pcntl`.
-- It runs on the first day of every month and by hand. It reads the latest PHP 8.5 release from php.net and, if it has
-  no release yet, builds it and publishes the release `desktop-php-<version>` with `php-8.5.zip` (the binary, named
-  `php`, as NativePHP expects), `php-8.5.zip.sha256` (also in the release notes), `licenses.zip`,
-  `build-extensions.json` and `build-libraries.json`.
-- These releases are never marked as latest, so PHPacker keeps getting the micro SAPI ones.
-- To build the same PHP version again (for example, after changing the extensions), delete its release and tag first.
-  Any app pinned to the old checksum will need the new one.
-
-An app downloads `php-8.5.zip` from the release it pins, checks its SHA-256 and places it at
-`<binary path>/mac/arm64/php-8.5.zip`.
+Desktop releases must never be marked as latest: PHPacker would download them instead of the micro SAPI ones.
 
 ## Credits
 

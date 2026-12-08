@@ -1,0 +1,219 @@
+name: Build PHP micro SAPI
+
+# Builds the micro SAPI binaries that PHPacker uses, commits them to bin/ and
+# publishes the latest release v0.0.x, the one PHPacker downloads. It only
+# builds when php.net has a PHP version that bin/versions.json does not list.
+
+on:
+  schedule:
+    # The first day of every month (the desktop builds run at midnight).
+    - cron: "0 3 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  # To enable this workflow again on every run (see the last step of check).
+  actions: write
+
+concurrency: build-php-micro
+
+env:
+  PHP_MINORS: "8.3 8.4"
+  SPC_VERSION: 2.7.1
+
+jobs:
+  check:
+    name: Find the PHP releases to build
+    runs-on: ubuntu-latest
+    outputs:
+      minors: ${{ steps.php.outputs.minors }}
+      versions: ${{ steps.php.outputs.versions }}
+      changed: ${{ steps.php.outputs.changed }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: bin/versions.json
+          sparse-checkout-cone-mode: false
+
+      - name: Compare php.net with bin/versions.json
+        id: php
+        run: |
+          VERSIONS='{}'
+          for MINOR in $PHP_MINORS; do
+            VERSION=$(curl -fsSL "https://www.php.net/releases/?json&version=${MINOR}" | jq -r .version)
+            if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::php.net did not return a PHP ${MINOR} release (got '$VERSION')."
+              exit 1
+            fi
+            VERSIONS=$(jq -c --arg minor "$MINOR" --arg version "$VERSION" '. + {($minor): $version}' <<< "$VERSIONS")
+          done
+          BUILT=$(cat bin/versions.json 2> /dev/null || echo '{}')
+
+          echo "versions=$VERSIONS" >> "$GITHUB_OUTPUT"
+          echo "minors=$(jq -c keys <<< "$VERSIONS")" >> "$GITHUB_OUTPUT"
+          if [ "$(jq -S -c . <<< "$VERSIONS")" = "$(jq -S -c . <<< "$BUILT")" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::bin/ already has $VERSIONS, so there is nothing to build."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # GitHub disables scheduled workflows in public repositories after 60
+      # days without commits. Enabling the workflow again on every run starts
+      # those 60 days over.
+      - name: Keep the schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable build-php-micro.yml --repo "$GITHUB_REPOSITORY"
+
+  build:
+    name: Build PHP ${{ matrix.version }} for ${{ matrix.build_os }} ${{ matrix.arch }}
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(needs.check.outputs.minors) }}
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - os: macos-latest
+            build_os: mac
+            arch: arm64
+            spc_asset: spc-macos-aarch64.tar.gz
+          - os: ubuntu-latest
+            build_os: linux
+            arch: x64
+            spc_asset: spc-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            build_os: linux
+            arch: arm64
+            spc_asset: spc-linux-aarch64.tar.gz
+
+    env:
+      # static-php-cli calls the GitHub API to fetch pre-built libraries;
+      # without a token the runners get rate limited.
+      GITHUB_TOKEN: ${{ github.token }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download SPC
+        run: |
+          mkdir -p ../static-php-cli/bin
+          cd ../static-php-cli/bin
+          curl -fsSL "https://github.com/crazywhalecc/static-php-cli/releases/download/${SPC_VERSION}/${{ matrix.spc_asset }}" | tar -xz
+          chmod +x spc
+
+      - name: Install build dependencies
+        if: matrix.build_os == 'mac'
+        run: brew install automake gzip
+
+      - name: Setup system PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: 8.2
+          tools: pecl, composer
+          extensions: curl, openssl, mbstring, sodium, tokenizer
+          ini-values: memory_limit=-1
+
+      - name: SPC doctor
+        run: |
+          cd ../static-php-cli
+          ./bin/spc doctor
+
+      - name: Read PHP extensions from file
+        run: echo "PHP_EXTENSIONS=$(tr -d '[:space:]' < php-extensions.txt)" >> "$GITHUB_ENV"
+
+      # No cache on purpose: every run must download the PHP release that
+      # php.net lists, and a restored cache would rebuild an older one.
+      - name: Download PHP extension sources
+        run: |
+          cd ../static-php-cli
+          ./bin/spc download --with-php=${{ matrix.version }} --for-extensions "$PHP_EXTENSIONS" --prefer-pre-built --retry=3
+
+      - name: Build PHP
+        run: |
+          cd ../static-php-cli
+          ./bin/spc build --build-micro "$PHP_EXTENSIONS" --debug
+
+      - name: Zip PHP binary, copy metadata
+        run: |
+          mkdir -p out/bin/${{ matrix.build_os }}/${{ matrix.arch }} out/license-files out/build-meta
+          (cd ../static-php-cli/buildroot/bin && zip "$GITHUB_WORKSPACE/out/bin/${{ matrix.build_os }}/${{ matrix.arch }}/php-${{ matrix.version }}.zip" micro.sfx)
+          cp ../static-php-cli/buildroot/license/* out/license-files/
+          cp ../static-php-cli/buildroot/build-extensions.json out/build-meta/build-extensions-${{ matrix.build_os }}.json
+          cp ../static-php-cli/buildroot/build-libraries.json out/build-meta/build-libraries-${{ matrix.build_os }}.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: micro-${{ matrix.version }}-${{ matrix.build_os }}-${{ matrix.arch }}
+          path: out/
+          if-no-files-found: error
+
+  # Runs only when every build above succeeded, so a release never mixes new
+  # and old binaries.
+  publish:
+    name: Commit the binaries and publish the release
+    needs: [check, build]
+    runs-on: ubuntu-latest
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSIONS: ${{ needs.check.outputs.versions }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: micro-*
+          path: out
+          merge-multiple: true
+
+      - name: Work out the next release
+        run: |
+          LATEST=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          if [[ ! "$LATEST" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The latest release is '$LATEST', not a vX.Y.Z micro SAPI release."
+            exit 1
+          fi
+          echo "TAG=$(awk -F. -v OFS=. '{ $NF = $NF + 1; print }' <<< "$LATEST")" >> "$GITHUB_ENV"
+
+      # main only takes pull requests, so the binaries go through one that is
+      # merged right away. GitHub may need a moment before it can be merged.
+      - name: Commit the binaries through a pull request
+        run: |
+          cp -R out/. .
+          jq -S . <<< "$VERSIONS" > bin/versions.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git switch -c "micro/$TAG"
+          git add bin license-files build-meta
+          git commit -m "Update micro SAPI builds for $TAG"
+          git push origin "micro/$TAG"
+
+          PR=$(gh pr create --base main --head "micro/$TAG" --title "Update micro SAPI builds for $TAG" --body "PHP: $VERSIONS")
+          ATTEMPTS=1
+          until gh pr merge "$PR" --squash --delete-branch; do
+            if [ "$ATTEMPTS" -ge 5 ]; then
+              echo "::error::Could not merge $PR. Merge it by hand and publish $TAG."
+              exit 1
+            fi
+            ATTEMPTS=$((ATTEMPTS + 1))
+            sleep 15
+          done
+          echo "MERGE_SHA=$(gh pr view "$PR" --json mergeCommit --jq .mergeCommit.oid)" >> "$GITHUB_ENV"
+
+      - name: Publish the release as latest
+        run: |
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$MERGE_SHA" \
+            --title "$TAG" \
+            --notes "Micro SAPI builds for PHPacker (macOS arm64, Linux x64 and arm64): $(jq -r 'to_entries | map("PHP " + .value) | join(", ")' <<< "$VERSIONS")." \
+            --latest

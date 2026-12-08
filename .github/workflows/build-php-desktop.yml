@@ -2,7 +2,7 @@ name: Build PHP for desktop
 
 # Builds the PHP command line binary that NativePHP Desktop apps bundle
 # (macOS arm64 only) and publishes it as the GitHub release
-# desktop-php-<version>. The micro SAPI builds of build-php.yml are not
+# desktop-php-<version>. The micro SAPI builds of build-php-micro.yml are not
 # touched, and these releases are never marked as latest, so PHPacker keeps
 # getting its own.
 
