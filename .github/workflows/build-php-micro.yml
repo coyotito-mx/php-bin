@@ -174,7 +174,11 @@ jobs:
       VERSIONS: ${{ needs.check.outputs.versions }}
 
     steps:
+      # The current main, not the commit the run started from: main may have
+      # changed while the binaries were built.
       - uses: actions/checkout@v7
+        with:
+          ref: main
 
       - uses: actions/download-artifact@v8
         with:
