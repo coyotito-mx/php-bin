@@ -1,0 +1,151 @@
+name: Build PHP for desktop
+
+# Builds the PHP command line binary that NativePHP Desktop apps bundle
+# (macOS arm64 only) and publishes it as the GitHub release
+# desktop-php-<version>. The micro SAPI builds of build-php.yml are not
+# touched, and these releases are never marked as latest, so PHPacker keeps
+# getting its own.
+
+on:
+  schedule:
+    # The first day of every month, to pick up PHP security releases.
+    - cron: "0 0 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  # To enable this workflow again on every run (see the last step of check).
+  actions: write
+
+concurrency: build-php-desktop
+
+env:
+  PHP_MINOR: "8.5"
+  SPC_VERSION: "2.8.5"
+
+jobs:
+  check:
+    name: Find the PHP release to build
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.php.outputs.version }}
+      tag: ${{ steps.php.outputs.tag }}
+      published: ${{ steps.release.outputs.published }}
+
+    steps:
+      - name: Read the latest PHP ${{ env.PHP_MINOR }} release from php.net
+        id: php
+        run: |
+          VERSION=$(curl -fsSL "https://www.php.net/releases/?json&version=${PHP_MINOR}" | jq -r .version)
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::php.net did not return a PHP ${PHP_MINOR} release (got '$VERSION')."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=desktop-php-$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether it is already published
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.php.outputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::$TAG is already published, so there is nothing to build."
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # GitHub disables scheduled workflows in public repositories after 60
+      # days without commits, and publishing a release is not one. Enabling
+      # the workflow again on every run starts those 60 days over.
+      - name: Keep the schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow enable build-php-desktop.yml --repo "$GITHUB_REPOSITORY"
+
+  build:
+    name: Build PHP ${{ needs.check.outputs.version }} for macOS arm64
+    needs: check
+    if: needs.check.outputs.published == 'false'
+    # macOS 15 is the oldest version the apps support, so the binary is built
+    # on it rather than on whatever macos-latest points to.
+    runs-on: macos-15
+
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+      SPC_DIR: ${{ github.workspace }}/../spc
+      # static-php-cli calls the GitHub API to fetch pre-built libraries;
+      # without a token the macOS runners get rate limited.
+      GITHUB_TOKEN: ${{ github.token }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Read the extension and library lists
+        run: |
+          echo "PHP_EXTENSIONS=$(tr -d '[:space:]' < desktop/php-extensions.txt)" >> "$GITHUB_ENV"
+          echo "PHP_LIBS=$(tr -d '[:space:]' < desktop/php-libraries.txt)" >> "$GITHUB_ENV"
+
+      - name: Install static-php-cli ${{ env.SPC_VERSION }}
+        run: |
+          brew install automake gzip
+          mkdir -p "$SPC_DIR"
+          cd "$SPC_DIR"
+          curl -fsSL "https://github.com/crazywhalecc/static-php-cli/releases/download/${SPC_VERSION}/spc-macos-aarch64.tar.gz" | tar -xz
+          chmod +x spc
+          ./spc doctor --auto-fix
+
+      # No cache on purpose: every run must download the PHP release that
+      # php.net lists, and a restored cache would rebuild an older one.
+      - name: Download the sources
+        run: |
+          cd "$SPC_DIR"
+          ./spc download --with-php="$PHP_MINOR" --for-extensions "$PHP_EXTENSIONS" --prefer-pre-built --retry=3
+
+      - name: Build the PHP command line binary
+        run: |
+          cd "$SPC_DIR"
+          ./spc build --build-cli "$PHP_EXTENSIONS" --with-libs="$PHP_LIBS" --debug
+
+      - name: Check the binary
+        run: |
+          cd "$SPC_DIR/buildroot/bin"
+          BUILT=$(./php -r 'echo PHP_VERSION;')
+          if [ "$BUILT" != "$VERSION" ]; then
+            echo "::error::Built PHP $BUILT, but php.net lists $VERSION as the latest release."
+            exit 1
+          fi
+          ./php -r 'exit(extension_loaded("posix") && extension_loaded("pcntl") ? 0 : 1);'
+          ./php -v
+          ./php -m
+          otool -l php | grep -A 3 LC_BUILD_VERSION
+
+      - name: Package the binary, its checksum and the licenses
+        run: |
+          mkdir dist
+          (cd "$SPC_DIR/buildroot/bin" && zip -X "$GITHUB_WORKSPACE/dist/php-$PHP_MINOR.zip" php)
+          (cd "$SPC_DIR/buildroot/license" && zip -X -r "$GITHUB_WORKSPACE/dist/licenses.zip" .)
+          cp "$SPC_DIR/buildroot/build-extensions.json" "$SPC_DIR/buildroot/build-libraries.json" dist/
+          (cd dist && shasum -a 256 "php-$PHP_MINOR.zip" > "php-$PHP_MINOR.zip.sha256")
+          cat "dist/php-$PHP_MINOR.zip.sha256"
+
+      - name: Publish the release
+        run: |
+          SHA=$(cut -d ' ' -f 1 "dist/php-$PHP_MINOR.zip.sha256")
+          cat > notes.md <<EOF
+          PHP $VERSION command line binary for NativePHP Desktop apps on macOS arm64 (macOS 15 or later), built with static-php-cli $SPC_VERSION.
+
+          - **SHA-256 of \`php-$PHP_MINOR.zip\`:** \`$SHA\`
+          - **Extensions:** $PHP_EXTENSIONS
+          - **Libraries:** $PHP_LIBS
+          EOF
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "PHP $VERSION for desktop (macOS arm64)" \
+            --notes-file notes.md \
+            --latest=false
